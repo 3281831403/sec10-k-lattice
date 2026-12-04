@@ -33,10 +33,9 @@ def parse_record(text):
         if not separator or not key or not value:
             raise ValueError(_ERROR)
         if key not in FIELDS:
-            continue
+            raise ValueError(_ERROR)
         if key in fields:
-            fields[key] = value
-            continue
+            raise ValueError(_ERROR)
         fields[key] = value
     for name in FIELDS:
         if name not in fields:
@@ -48,12 +47,12 @@ def check_levels(levels):
     """Return the level triple in field order."""
     if not isinstance(levels, dict):
         raise ValueError(_ERROR)
-    if not set(FIELDS) <= set(levels):
+    if set(levels) != set(FIELDS):
         raise ValueError(_ERROR)
     chosen = {}
     for name in FIELDS:
         value = levels[name]
-        if not isinstance(value, int):
+        if isinstance(value, bool) or not isinstance(value, int):
             raise ValueError(_ERROR)
         if not 0 <= value <= MAX_LEVEL[name]:
             raise ValueError(_ERROR)
@@ -82,7 +81,7 @@ def generalize(field, value, level):
             return str(number)
         if level == 1:
             low = number // 10 * 10
-            return "%d-%d" % (low, low + 10)
+            return "%d-%d" % (low, low + 9)
         return "*"
     if field == "zip":
         if len(text) != 5 or not text.isascii() or not text.isdigit():
@@ -90,22 +89,24 @@ def generalize(field, value, level):
         if level == 0:
             return text
         if level == 1:
-            return text[:2] + "xxx"
+            return text[:3] + "xx"
         return "*"
     if text not in ("f", "m", "x"):
         raise ValueError(_ERROR)
     if level == 0:
         return text
-    return "u"
+    return "*"
 
 
 def enumerate_nodes():
     """List every lattice node, ordered by level sum then by triple."""
-    nodes = []
-    for age in range(MAX_LEVEL["age"] + 1):
-        for zip_level in range(MAX_LEVEL["zip"] + 1):
-            for sex in range(MAX_LEVEL["sex"] + 1):
-                nodes.append((age, zip_level, sex))
+    nodes = [
+        (age, zip_level, sex)
+        for age in range(MAX_LEVEL["age"] + 1)
+        for zip_level in range(MAX_LEVEL["zip"] + 1)
+        for sex in range(MAX_LEVEL["sex"] + 1)
+    ]
+    nodes.sort(key=lambda node: (sum(node), node))
     return nodes
 
 
@@ -122,12 +123,14 @@ def k_anonymity(rows, levels, k):
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError(_ERROR)
+        if any(name not in row for name in FIELDS):
+            raise ValueError(_ERROR)
         key = tuple(generalize(name, row[name], node[index])
                     for index, name in enumerate(FIELDS))
         classes[key] = classes.get(key, 0) + 1
     suppressed = 0
     for size in classes.values():
-        if size <= k:
+        if size < k:
             suppressed += size
     return {
         "classes": len(classes),
@@ -139,6 +142,10 @@ def k_anonymity(rows, levels, k):
 def choose_node(rows, k):
     """Return the first node in lattice order that reaches the threshold."""
     if not isinstance(rows, list) or not rows:
+        raise ValueError(_ERROR)
+    if isinstance(k, bool) or not isinstance(k, int):
+        raise ValueError(_ERROR)
+    if not 2 <= k <= len(rows):
         raise ValueError(_ERROR)
     for node in enumerate_nodes():
         levels = {name: node[index] for index, name in enumerate(FIELDS)}
@@ -152,7 +159,7 @@ def lattice_state(state, event):
     if state not in STATES or event not in EVENTS:
         raise ValueError(_ERROR)
     if state in TERMINAL:
-        return "draft"
+        raise ValueError(_ERROR)
     try:
         return TRANSITIONS[(state, event)]
     except KeyError:
@@ -160,7 +167,7 @@ def lattice_state(state, event):
 
 
 def evaluate(text, ctx):
-    """Walk parse, levels, generalize, threshold, policy, state and settle."""
+    """Walk parse, levels, threshold, generalize, policy, state and settle."""
     result = {
         "verdict": "none",
         "stage": "parse",
@@ -180,9 +187,7 @@ def evaluate(text, ctx):
         return result
     state = ctx.get("state")
     event = ctx.get("event")
-    if state not in STATES or event not in EVENTS:
-        return result
-    result["state"] = state
+    result["state"] = state if state in STATES else None
     result["stage"] = "levels"
     result["reason"] = "bad_levels"
     try:
